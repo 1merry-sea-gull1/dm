@@ -408,6 +408,11 @@
               <FilePath>../Core/Src/bridge.c</FilePath>
             </File>
             <File>
+              <FileName>mcu_config.c</FileName>
+              <FileType>1</FileType>
+              <FilePath>../Core/Src/mcu_config.c</FilePath>
+            </File>
+            <File>
               <FileName>gpio.c</FileName>
               <FileType>1</FileType>
               <FilePath>../Core/Src/gpio.c</FilePath>

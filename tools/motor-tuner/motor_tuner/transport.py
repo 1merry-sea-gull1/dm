@@ -2,14 +2,13 @@
 
 from __future__ import annotations
 
-import json
 import time
 from dataclasses import dataclass
 
 from PySide6.QtCore import QIODevice, QObject, QTimer, Qt, Signal
 from PySide6.QtSerialPort import QSerialPort, QSerialPortInfo
 
-from . import dm_motor
+from . import dm_motor, mcu_config
 from .protocol import (
     CanFrame,
     Command,
@@ -156,6 +155,7 @@ class SimulatorTransport(Transport):
             SimMotor(5, "左侧轮毂", 1, 0x05, 0x15, position=0.00),
             SimMotor(6, "左侧关节 1", 1, 0x06, 0x16, position=0.00),
         ]
+        self._mcu_config_wire = mcu_config.encode_wire(mcu_config.default_motor_configs())
 
     def open(self) -> None:
         self._connected = True
@@ -181,9 +181,24 @@ class SimulatorTransport(Transport):
         if frame.command == Command.CAN_STREAM_STOP:
             self._streaming = False
             return
+        if frame.command == Command.MCU_CONFIG_GET:
+            self.frame_received.emit(Frame(
+                Command.MCU_CONFIG_DATA, self._mcu_config_wire, frame.sequence
+            ))
+            return
         if frame.command == Command.MCU_CONFIG_SET:
-            self._apply_mcu_config(frame.payload)
-            self.frame_received.emit(Frame(Command.ACK, b"CONFIG", frame.sequence))
+            result = self._apply_mcu_config(frame.payload)
+            self.frame_received.emit(Frame(
+                Command.ACK if result else Command.NACK, b"CONFIG", frame.sequence
+            ))
+            return
+        if frame.command == Command.MCU_CONFIG_SAVE:
+            self.frame_received.emit(Frame(Command.ACK, b"SAVED", frame.sequence))
+            return
+        if frame.command == Command.MCU_CONFIG_RESET:
+            self._mcu_config_wire = mcu_config.encode_wire(mcu_config.default_motor_configs())
+            self._apply_mcu_config(self._mcu_config_wire)
+            self.frame_received.emit(Frame(Command.ACK, b"RESET", frame.sequence))
             return
         if frame.command == Command.CAN_TX:
             try:
@@ -191,26 +206,18 @@ class SimulatorTransport(Transport):
             except (ValueError, IndexError) as exc:
                 self.error.emit(f"模拟器收到无效 CAN 帧: {exc}")
 
-    def _apply_mcu_config(self, payload: bytes) -> None:
+    def _apply_mcu_config(self, payload: bytes) -> bool:
         try:
-            data = json.loads(payload.decode("utf-8"))
-        except (UnicodeDecodeError, json.JSONDecodeError):
-            return
-        motors = data.get("motors")
-        if not isinstance(motors, list):
-            return
-        for item in motors:
-            try:
-                number = int(item["number"])
-                motor = self._find_by_number(number)
-                if motor is None:
-                    continue
-                motor.role = str(item.get("role", motor.role))
-                motor.bus = int(item.get("bus", motor.bus))
-                motor.control_id = int(item.get("control_id", motor.control_id))
-                motor.mst_id = int(item.get("mst_id", motor.mst_id))
-            except (KeyError, TypeError, ValueError):
-                continue
+            configs = mcu_config.decode_wire(payload)
+        except ValueError as exc:
+            self.error.emit(f"模拟器拒绝无效 MCU 配置: {exc}")
+            return False
+        for config, motor in zip(configs, self._motors):
+            motor.bus = config.bus
+            motor.control_id = config.control_id
+            motor.mst_id = config.mst_id
+        self._mcu_config_wire = bytes(payload)
+        return True
 
     def _find_by_number(self, number: int) -> SimMotor | None:
         return next((motor for motor in self._motors if motor.number == number), None)

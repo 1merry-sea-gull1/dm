@@ -4,7 +4,7 @@ import json
 from pathlib import Path
 from typing import Any
 
-from PySide6.QtCore import QSignalBlocker, QTime, QTimer, Qt, Signal
+from PySide6.QtCore import QProcess, QSignalBlocker, QTime, QTimer, Qt, Signal
 from PySide6.QtGui import QColor, QFont
 from PySide6.QtWidgets import (
     QAbstractItemView,
@@ -32,7 +32,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from . import dm_motor
+from . import dm_motor, mcu_config
 from .protocol import (
     CanFrame,
     Command,
@@ -46,14 +46,19 @@ from .transport import SerialTransport, SimulatorTransport, Transport, available
 
 APP_DIR = Path(__file__).resolve().parents[1]
 CONFIG_PATH = APP_DIR / "config.json"
+REPO_ROOT = APP_DIR.parents[1]
+BRIDGE_PROJECT = REPO_ROOT / "dm-mc02-master" / "例程" / "CtrBoard-H7_USB" / "MDK-ARM" / "CtrBoard-H7_USB.uvprojx"
+BRIDGE_HEX = REPO_ROOT / "dm-mc02-master" / "例程" / "CtrBoard-H7_USB" / "MDK-ARM" / "CtrBoard-H7_USB" / "CtrBoard-H7_USB.hex"
+BUILD_BRIDGE_BAT = APP_DIR / "build_bridge.bat"
+FLASH_BRIDGE_BAT = APP_DIR / "flash_bridge.bat"
 
 MOTOR_DEFAULTS: list[dict[str, Any]] = [
-    {"number": 1, "role": "右侧关节 0", "bus": 0, "control_id": 0x01, "mst_id": 0x11, "direction": 1.0, "torque_limit": 3.0},
-    {"number": 2, "role": "右侧轮毂", "bus": 0, "control_id": 0x02, "mst_id": 0x12, "direction": 1.0, "torque_limit": 1.0},
-    {"number": 3, "role": "右侧关节 1", "bus": 0, "control_id": 0x03, "mst_id": 0x13, "direction": 1.0, "torque_limit": 3.0},
-    {"number": 4, "role": "左侧关节 0", "bus": 1, "control_id": 0x04, "mst_id": 0x14, "direction": 1.0, "torque_limit": 3.0},
-    {"number": 5, "role": "左侧轮毂", "bus": 1, "control_id": 0x05, "mst_id": 0x15, "direction": 1.0, "torque_limit": 1.0},
-    {"number": 6, "role": "左侧关节 1", "bus": 1, "control_id": 0x06, "mst_id": 0x16, "direction": 1.0, "torque_limit": 3.0},
+    {"number": 1, "role": "右侧关节 0", "bus": 0, "control_id": 0x01, "mst_id": 0x11, "enabled": 1, "direction": 1.0, "torque_limit": 3.0},
+    {"number": 2, "role": "右侧轮毂", "bus": 0, "control_id": 0x02, "mst_id": 0x12, "enabled": 1, "direction": 1.0, "torque_limit": 1.0},
+    {"number": 3, "role": "右侧关节 1", "bus": 0, "control_id": 0x03, "mst_id": 0x13, "enabled": 1, "direction": 1.0, "torque_limit": 3.0},
+    {"number": 4, "role": "左侧关节 0", "bus": 1, "control_id": 0x04, "mst_id": 0x14, "enabled": 1, "direction": 1.0, "torque_limit": 3.0},
+    {"number": 5, "role": "左侧轮毂", "bus": 1, "control_id": 0x05, "mst_id": 0x15, "enabled": 1, "direction": 1.0, "torque_limit": 1.0},
+    {"number": 6, "role": "左侧关节 1", "bus": 1, "control_id": 0x06, "mst_id": 0x16, "enabled": 1, "direction": 1.0, "torque_limit": 3.0},
 ]
 
 
@@ -298,6 +303,10 @@ class MainWindow(QMainWindow):
         self.connected = False
         self.sequence = 0
         self._building_config_table = False
+        self._pending_mcu_action: str | None = None
+        self._pending_mcu_sequence: int | None = None
+        self._firmware_process: QProcess | None = None
+        self._firmware_action = ""
 
         self._build_ui()
         self._refresh_ports()
@@ -469,6 +478,7 @@ class MainWindow(QMainWindow):
         self.tabs.addTab(self._build_position_velocity_tab(), "位置速度")
         self.tabs.addTab(self._build_speed_tab(), "速度")
         self.tabs.addTab(self._build_mcu_tab(), "MCU 参数")
+        self.tabs.addTab(self._build_firmware_tab(), "固件编译/烧录")
         self.tabs.addTab(self._build_log_tab(), "通信日志")
         self.tabs.currentChanged.connect(self._on_tab_changed)
         layout.addWidget(self.tabs, 1)
@@ -557,16 +567,16 @@ class MainWindow(QMainWindow):
         layout = QVBoxLayout(tab)
         layout.setContentsMargins(10, 10, 10, 10)
         note = QLabel(
-            "MCU 参数是正式轮腿固件使用的角色、方向、ID 和扭矩限幅。\n"
-            "第一版先支持本地保存和下发；桥接固件完成后由 MCU 写入 Flash。"
+            "这里的六个电机参数会直接读取、修改 MCU 内存，并可保存到 STM32 内部 Flash。\n"
+            "“写入 MCU”只修改内存；“保存到 MCU Flash”才会掉电保持。"
         )
         note.setWordWrap(True)
         note.setStyleSheet("color: #8fa8bd;")
         layout.addWidget(note)
 
-        self.config_table = QTableWidget(6, 7)
+        self.config_table = QTableWidget(6, 8)
         self.config_table.setHorizontalHeaderLabels(
-            ["编号", "角色", "总线", "控制 ID", "反馈 ID", "方向", "扭矩限幅"]
+            ["编号", "启用", "角色", "总线", "控制 ID", "反馈 ID", "方向", "扭矩限幅"]
         )
         self.config_table.verticalHeader().setVisible(False)
         self.config_table.setSelectionMode(QAbstractItemView.SelectionMode.NoSelection)
@@ -574,20 +584,82 @@ class MainWindow(QMainWindow):
         self.config_table.cellChanged.connect(self._on_mcu_cell_changed)
         layout.addWidget(self.config_table, 1)
 
-        row = QHBoxLayout()
-        self.config_status = QLabel("尚未下发")
+        self.config_status = QLabel("尚未连接或读取")
         self.config_status.setStyleSheet("color: #7f93a7;")
-        self.save_config_button = QPushButton("保存本地")
-        self.push_config_button = QPushButton("下发到 MCU")
-        self.push_config_button.setObjectName("Primary")
-        self.save_config_button.clicked.connect(self._save_local_config)
-        self.push_config_button.clicked.connect(self._push_mcu_config)
-        row.addWidget(self.config_status)
-        row.addStretch(1)
-        row.addWidget(self.save_config_button)
-        row.addWidget(self.push_config_button)
-        layout.addLayout(row)
+        layout.addWidget(self.config_status)
+
+        buttons = QGridLayout()
+        self.read_mcu_button = QPushButton("从 MCU 读取")
+        self.write_mcu_button = QPushButton("写入 MCU 内存")
+        self.save_flash_button = QPushButton("保存到 MCU Flash")
+        self.reset_mcu_button = QPushButton("恢复默认")
+        self.local_save_button = QPushButton("保存本地配置")
+        self.save_flash_button.setObjectName("Primary")
+        self.reset_mcu_button.setObjectName("Danger")
+        self.read_mcu_button.clicked.connect(self._read_mcu_config)
+        self.write_mcu_button.clicked.connect(self._write_mcu_config)
+        self.save_flash_button.clicked.connect(self._save_mcu_flash)
+        self.reset_mcu_button.clicked.connect(self._reset_mcu_config)
+        self.local_save_button.clicked.connect(self._save_local_config)
+        buttons.addWidget(self.read_mcu_button, 0, 0)
+        buttons.addWidget(self.write_mcu_button, 0, 1)
+        buttons.addWidget(self.save_flash_button, 0, 2)
+        buttons.addWidget(self.reset_mcu_button, 1, 0)
+        buttons.addWidget(self.local_save_button, 1, 1, 1, 2)
+        layout.addLayout(buttons)
         self._populate_config_table()
+        return tab
+
+    def _build_firmware_tab(self) -> QWidget:
+        tab = QWidget()
+        layout = QVBoxLayout(tab)
+        layout.setContentsMargins(10, 10, 10, 10)
+
+        note = QLabel(
+            "编译和烧录是两个独立操作：编译只生成固件，烧录才会写入 MCU。\n"
+            "烧录使用 ST-Link，会自动断开软件当前串口连接，完成后需要重新连接。"
+        )
+        note.setWordWrap(True)
+        note.setStyleSheet("color: #8fa8bd;")
+        layout.addWidget(note)
+
+        path_box = QGroupBox("桥接固件工程")
+        path_layout = QVBoxLayout(path_box)
+        project_label = QLabel(str(BRIDGE_PROJECT))
+        project_label.setWordWrap(True)
+        project_label.setStyleSheet("color: #7f93a7; font-size: 9pt;")
+        self.firmware_status = QLabel("就绪")
+        self.firmware_status.setStyleSheet("color: #7f93a7;")
+        path_layout.addWidget(project_label)
+        path_layout.addWidget(self.firmware_status)
+        layout.addWidget(path_box)
+
+        button_row = QHBoxLayout()
+        self.build_button = QPushButton("编译固件")
+        self.flash_button = QPushButton("烧录固件")
+        self.build_button.setObjectName("Primary")
+        self.flash_button.setObjectName("Primary")
+        self.build_button.clicked.connect(self._compile_firmware)
+        self.flash_button.clicked.connect(self._flash_firmware)
+        button_row.addWidget(self.build_button)
+        button_row.addWidget(self.flash_button)
+        button_row.addStretch(1)
+        layout.addLayout(button_row)
+
+        self.firmware_log = QPlainTextEdit()
+        self.firmware_log.setReadOnly(True)
+        self.firmware_log.setMaximumBlockCount(2500)
+        self.firmware_log.setPlaceholderText("编译或烧录输出会显示在这里")
+        layout.addWidget(self.firmware_log, 1)
+
+        hint = QLabel(
+            "独立脚本：\n"
+            f"编译：{BUILD_BRIDGE_BAT}\n"
+            f"烧录：{FLASH_BRIDGE_BAT}"
+        )
+        hint.setWordWrap(True)
+        hint.setStyleSheet("color: #72879b; font-size: 9pt;")
+        layout.addWidget(hint)
         return tab
 
     def _build_log_tab(self) -> QWidget:
@@ -661,15 +733,23 @@ class MainWindow(QMainWindow):
 
     # --------------------------------------------------------------- config
     def _load_config(self) -> list[dict[str, Any]]:
+        defaults = [dict(motor) for motor in MOTOR_DEFAULTS]
         if CONFIG_PATH.exists():
             try:
                 data = json.loads(CONFIG_PATH.read_text(encoding="utf-8"))
                 motors = data.get("motors", [])
                 if isinstance(motors, list) and len(motors) == 6:
-                    return motors
+                    merged = []
+                    for index, item in enumerate(motors):
+                        motor = dict(defaults[index])
+                        if isinstance(item, dict):
+                            motor.update(item)
+                        motor.setdefault("enabled", 1)
+                        merged.append(motor)
+                    return merged
             except (OSError, json.JSONDecodeError):
                 pass
-        return [dict(motor) for motor in MOTOR_DEFAULTS]
+        return defaults
 
     def _save_config(self, notify: bool = True) -> None:
         CONFIG_PATH.write_text(
@@ -685,6 +765,7 @@ class MainWindow(QMainWindow):
             for row, motor in enumerate(self.motors):
                 values = [
                     str(motor["number"]),
+                    "是" if int(motor.get("enabled", 1)) else "否",
                     str(motor["role"]),
                     "CAN1" if int(motor["bus"]) == 0 else "CAN2",
                     f"0x{int(motor['control_id']):02X}",
@@ -706,23 +787,25 @@ class MainWindow(QMainWindow):
             motor = self.motors[row]
             text = self.config_table.item(row, column).text().strip()
             if column == 1:
-                motor["role"] = text
+                motor["enabled"] = 1 if text in ("是", "启用", "1", "true", "True") else 0
             elif column == 2:
-                motor["bus"] = 0 if text.upper() == "CAN1" else 1
+                motor["role"] = text
             elif column == 3:
-                motor["control_id"] = int(text, 0)
+                motor["bus"] = 0 if text.upper() == "CAN1" else 1
             elif column == 4:
-                motor["mst_id"] = int(text, 0)
+                motor["control_id"] = int(text, 0)
             elif column == 5:
-                motor["direction"] = 1.0 if "正向" in text or "+1" in text else -1.0
+                motor["mst_id"] = int(text, 0)
             elif column == 6:
+                motor["direction"] = 1.0 if "正向" in text or "+1" in text else -1.0
+            elif column == 7:
                 motor["torque_limit"] = float(text)
         except (ValueError, IndexError, AttributeError):
             self.config_status.setText("参数格式错误，请检查该项")
             return
         self._sync_motor_labels(row)
         self._save_config(notify=False)
-        self.config_status.setText("参数已修改，尚未下发")
+        self.config_status.setText("参数已修改，尚未写入 MCU")
 
     def _sync_motor_labels(self, row: int) -> None:
         motor = self.motors[row]
@@ -813,9 +896,13 @@ class MainWindow(QMainWindow):
 
     def _on_connection_changed(self, connected: bool, message: str) -> None:
         self._set_connected(connected, message)
-        if connected and isinstance(self.transport, SerialTransport):
+        if connected:
             self._send_protocol(ping_frame(self._next_sequence()))
             self._send_protocol(stream_start_frame(True, self._next_sequence()))
+            QTimer.singleShot(300, self._read_mcu_config)
+        else:
+            self._pending_mcu_action = None
+            self._pending_mcu_sequence = None
 
     def _set_connected(self, connected: bool, message: str) -> None:
         self.connected = bool(connected)
@@ -838,6 +925,10 @@ class MainWindow(QMainWindow):
         self.disable_all_button.setEnabled(connected)
         self.send_now_button.setEnabled(connected)
         self.periodic_check.setEnabled(connected)
+        self.read_mcu_button.setEnabled(connected)
+        self.write_mcu_button.setEnabled(connected)
+        self.save_flash_button.setEnabled(connected)
+        self.reset_mcu_button.setEnabled(connected)
 
     def _on_transport_error(self, message: str) -> None:
         self.append_log(f"错误: {message}")
@@ -982,10 +1073,19 @@ class MainWindow(QMainWindow):
                 self._handle_can_feedback(can)
             except ValueError as exc:
                 self.append_log(f"无效 CAN_RX: {exc}")
+        elif frame.command == Command.MCU_CONFIG_DATA:
+            if self._apply_mcu_config_data(frame.payload):
+                self._finish_mcu_action("读取成功", frame.sequence)
         elif frame.command == Command.ACK:
             self.append_log(f"MCU ACK: {frame.payload.decode('utf-8', errors='replace')}")
+            self._finish_mcu_action("MCU 确认完成", frame.sequence)
         elif frame.command == Command.NACK:
             self.append_log(f"MCU NACK: {frame.payload.hex(' ')}")
+            if frame.sequence == self._pending_mcu_sequence:
+                self._pending_mcu_action = None
+                self._pending_mcu_sequence = None
+                if hasattr(self, "config_status"):
+                    self.config_status.setText("MCU 拒绝了参数操作")
         elif frame.command == Command.LOG:
             self.append_log(f"MCU: {frame.payload.decode('utf-8', errors='replace')}")
 
@@ -1050,14 +1150,192 @@ class MainWindow(QMainWindow):
         self._save_config(notify=True)
         self.append_log(f"MCU 配置已保存到 {CONFIG_PATH}")
 
-    def _push_mcu_config(self) -> None:
-        payload = json.dumps({"motors": self.motors}, ensure_ascii=False).encode("utf-8")
-        if len(payload) > 512:
-            QMessageBox.warning(self, "配置过大", "MCU 配置超过协议单帧 512 字节")
+    def _mcu_config_wire(self) -> bytes:
+        configs = [
+            mcu_config.McuMotorConfig(
+                bus=int(motor["bus"]),
+                control_id=int(motor["control_id"]),
+                mst_id=int(motor["mst_id"]),
+                enabled=int(motor.get("enabled", 1)),
+                direction=float(motor["direction"]),
+                torque_limit=float(motor["torque_limit"]),
+            )
+            for motor in self.motors
+        ]
+        return mcu_config.encode_wire(configs)
+
+    def _begin_mcu_action(self, command: Command, action: str, payload: bytes = b"") -> bool:
+        sequence = self._next_sequence()
+        # The simulator can answer synchronously inside send_frame(), so set
+        # the pending sequence before transmitting the request.
+        self._pending_mcu_action = action
+        self._pending_mcu_sequence = sequence
+        if not self._send_protocol(Frame(command, payload, sequence)):
+            self._pending_mcu_action = None
+            self._pending_mcu_sequence = None
+            self.config_status.setText("未连接，无法操作 MCU 参数")
+            return False
+        return True
+
+    def _read_mcu_config(self) -> None:
+        self.config_status.setText("正在从 MCU 读取参数...")
+        if self._begin_mcu_action(Command.MCU_CONFIG_GET, "read"):
+            self.append_log("读取 MCU 六电机参数")
+
+    def _write_mcu_config(self) -> None:
+        try:
+            payload = self._mcu_config_wire()
+        except ValueError as exc:
+            QMessageBox.warning(self, "参数错误", str(exc))
             return
-        if self._send_protocol(Frame(Command.MCU_CONFIG_SET, payload, self._next_sequence())):
-            self.config_status.setText("已下发，等待 MCU 确认")
-            self.append_log("已下发 MCU 六电机配置")
+        self.config_status.setText("已发送，等待 MCU 写入内存...")
+        if self._begin_mcu_action(Command.MCU_CONFIG_SET, "write", payload):
+            self.append_log("写入 MCU 参数到 RAM")
+
+    def _save_mcu_flash(self) -> None:
+        self.config_status.setText("正在写入 MCU Flash...")
+        if self._begin_mcu_action(Command.MCU_CONFIG_SAVE, "save"):
+            self.append_log("请求将 MCU 参数保存到内部 Flash")
+
+    def _reset_mcu_config(self) -> None:
+        answer = QMessageBox.question(
+            self,
+            "恢复默认参数",
+            "确定把 MCU 内存中的六电机参数恢复为默认值吗？\n恢复后还需要点击“保存到 MCU Flash”才能掉电保持。",
+        )
+        if answer != QMessageBox.StandardButton.Yes:
+            return
+        self.config_status.setText("已请求恢复默认参数")
+        if self._begin_mcu_action(Command.MCU_CONFIG_RESET, "reset"):
+            self.append_log("恢复 MCU 默认六电机参数")
+
+    def _finish_mcu_action(self, message: str, sequence: int) -> None:
+        if (self._pending_mcu_sequence is None) or (sequence != self._pending_mcu_sequence):
+            return
+        action = self._pending_mcu_action
+        self._pending_mcu_action = None
+        self._pending_mcu_sequence = None
+        labels = {
+            "read": "MCU 参数读取完成",
+            "write": "已写入 MCU 内存，尚未保存到 Flash",
+            "save": "已保存到 MCU Flash",
+            "reset": "MCU 参数已恢复默认，尚未保存",
+        }
+        self.config_status.setText(labels.get(action, message))
+        self.append_log(labels.get(action, message))
+        if action == "reset":
+            QTimer.singleShot(100, self._read_mcu_config)
+
+    def _apply_mcu_config_data(self, payload: bytes) -> bool:
+        try:
+            configs = mcu_config.decode_wire(payload)
+        except ValueError as exc:
+            self.config_status.setText(f"MCU 参数无效: {exc}")
+            self.append_log(f"无效 MCU 参数: {exc}")
+            return False
+
+        for index, config in enumerate(configs):
+            motor = self.motors[index]
+            motor["bus"] = config.bus
+            motor["control_id"] = config.control_id
+            motor["mst_id"] = config.mst_id
+            motor["enabled"] = config.enabled
+            motor["direction"] = config.direction
+            motor["torque_limit"] = config.torque_limit
+        self._populate_config_table()
+        self._save_config(notify=False)
+        self.config_status.setText("已从 MCU 读取参数")
+        self.append_log("已从 MCU 读取六电机参数")
+        return True
+
+    # -------------------------------------------------------------- firmware
+    def _compile_firmware(self) -> None:
+        if not BRIDGE_PROJECT.exists():
+            QMessageBox.warning(self, "工程不存在", f"找不到工程：\n{BRIDGE_PROJECT}")
+            return
+        if not BUILD_BRIDGE_BAT.exists():
+            QMessageBox.warning(self, "脚本不存在", f"找不到编译脚本：\n{BUILD_BRIDGE_BAT}")
+            return
+        self._start_firmware_command("build", str(BUILD_BRIDGE_BAT))
+
+    def _flash_firmware(self) -> None:
+        if not BRIDGE_HEX.exists():
+            QMessageBox.warning(
+                self,
+                "固件不存在",
+                f"找不到固件：\n{BRIDGE_HEX}\n\n请先点击“编译固件”。",
+            )
+            return
+        if not FLASH_BRIDGE_BAT.exists():
+            QMessageBox.warning(self, "脚本不存在", f"找不到烧录脚本：\n{FLASH_BRIDGE_BAT}")
+            return
+        if self.transport is not None:
+            answer = QMessageBox.question(
+                self,
+                "烧录前断开连接",
+                "烧录需要占用调试器和复位 MCU，当前串口连接会被断开。继续吗？",
+            )
+            if answer != QMessageBox.StandardButton.Yes:
+                return
+            self._disconnect()
+        self._start_firmware_command("flash", str(FLASH_BRIDGE_BAT))
+
+    def _start_firmware_command(self, action: str, batch_path: str) -> None:
+        if self._firmware_process is not None:
+            return
+
+        process = QProcess(self)
+        process.setProcessChannelMode(QProcess.ProcessChannelMode.MergedChannels)
+        process.setWorkingDirectory(str(APP_DIR))
+        process.readyReadStandardOutput.connect(self._read_firmware_output)
+        process.finished.connect(self._on_firmware_finished)
+        process.errorOccurred.connect(self._on_firmware_error)
+        self._firmware_process = process
+        self._firmware_action = action
+        self._set_firmware_running(True)
+        self.firmware_log.appendPlainText(
+            f"===== {'编译固件' if action == 'build' else '烧录固件'} ====="
+        )
+        self.firmware_status.setText("编译中..." if action == "build" else "烧录中...")
+        process.start("cmd.exe", ["/d", "/c", batch_path])
+
+    def _read_firmware_output(self) -> None:
+        if self._firmware_process is None:
+            return
+        data = bytes(self._firmware_process.readAllStandardOutput())
+        if data:
+            try:
+                text = data.decode("utf-8")
+            except UnicodeDecodeError:
+                text = data.decode("gbk", errors="replace")
+            self.firmware_log.appendPlainText(text.rstrip())
+
+    def _on_firmware_finished(self, exit_code: int, exit_status: QProcess.ExitStatus) -> None:
+        self._read_firmware_output()
+        if self._firmware_process is not None:
+            self._firmware_process.deleteLater()
+            self._firmware_process = None
+        self._set_firmware_running(False)
+
+        succeeded = exit_status == QProcess.ExitStatus.NormalExit and exit_code == 0
+        if self._firmware_action == "build":
+            self.firmware_status.setText("编译成功" if succeeded else "编译失败，请查看日志")
+            self.append_log("桥接固件编译成功" if succeeded else "桥接固件编译失败")
+        else:
+            self.firmware_status.setText("烧录成功，MCU 已复位" if succeeded else "烧录失败，请检查 ST-Link")
+            self.append_log("桥接固件烧录成功" if succeeded else "桥接固件烧录失败")
+
+    def _on_firmware_error(self, error: QProcess.ProcessError) -> None:
+        self.firmware_log.appendPlainText(f"进程启动失败: {error}")
+        self.firmware_status.setText("工具启动失败")
+        if self._firmware_process is not None:
+            self._firmware_process.deleteLater()
+            self._firmware_process = None
+        self._set_firmware_running(False)
+
+    def _set_firmware_running(self, running: bool) -> None:
+        self.build_button.setEnabled(not running)
+        self.flash_button.setEnabled(not running)
 
     # ------------------------------------------------------------------ misc
     def append_log(self, message: str) -> None:
@@ -1066,6 +1344,9 @@ class MainWindow(QMainWindow):
 
     def closeEvent(self, event) -> None:  # noqa: N802
         self.send_timer.stop()
+        if self._firmware_process is not None:
+            self._firmware_process.kill()
+            self._firmware_process.waitForFinished(1000)
         if self.transport is not None:
             self.transport.close()
         super().closeEvent(event)

@@ -9,7 +9,7 @@ if not exist ".venv\Scripts\python.exe" (
     if errorlevel 1 goto :error
 )
 
-".venv\Scripts\python.exe" -c "import PySide6" 2>nul
+".venv\Scripts\python.exe" -c "import PySide6, pyocd" 2>nul
 if errorlevel 1 (
     echo [DM Motor Tuner] Installing dependencies...
     ".venv\Scripts\python.exe" -m pip install --disable-pip-version-check -r requirements.txt

@@ -40,6 +40,7 @@ class Command(IntEnum):
     MCU_CONFIG_SET = 0x31
     MCU_CONFIG_SAVE = 0x32
     MCU_CONFIG_RESET = 0x33
+    MCU_CONFIG_DATA = 0x34
     LOG = 0x40
 
 

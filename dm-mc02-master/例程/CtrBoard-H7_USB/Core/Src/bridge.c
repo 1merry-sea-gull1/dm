@@ -7,6 +7,7 @@
  */
 
 #include "bridge.h"
+#include "mcu_config.h"
 #include "usbd_cdc_if.h"
 
 #include <string.h>
@@ -26,9 +27,15 @@
 #define BRIDGE_CMD_STREAM_START     0x12U
 #define BRIDGE_CMD_STREAM_STOP      0x13U
 
+#define BRIDGE_CMD_MCU_CONFIG_GET   0x30U
+#define BRIDGE_CMD_MCU_CONFIG_SET   0x31U
+#define BRIDGE_CMD_MCU_CONFIG_SAVE  0x32U
+#define BRIDGE_CMD_MCU_CONFIG_RESET 0x33U
+#define BRIDGE_CMD_MCU_CONFIG_DATA  0x34U
+
 #define USB_RX_RING_SIZE        4096U
 #define USB_TX_QUEUE_DEPTH      48U
-#define USB_TX_PACKET_SIZE      64U
+#define USB_TX_PACKET_SIZE      128U
 #define CAN_EVENT_QUEUE_DEPTH   64U
 
 #define CAN_PAYLOAD_SIZE        19U
@@ -257,6 +264,39 @@ static void ProcessProtocolFrame(const uint8_t *frame, uint16_t total_length)
                        payload[6]);
 
       UsbQueueAck(result != 0U ? BRIDGE_CMD_ACK : BRIDGE_CMD_NACK, sequence);
+      break;
+
+    case BRIDGE_CMD_MCU_CONFIG_GET:
+    {
+      uint8_t config_payload[MCU_CONFIG_WIRE_SIZE];
+      uint16_t config_length = McuConfig_ToWire(config_payload, sizeof(config_payload));
+
+      if (config_length > 0U)
+      {
+        (void)UsbQueueFrame(BRIDGE_CMD_MCU_CONFIG_DATA, config_payload,
+                            config_length, sequence);
+      }
+      else
+      {
+        UsbQueueAck(BRIDGE_CMD_NACK, sequence);
+      }
+      break;
+    }
+
+    case BRIDGE_CMD_MCU_CONFIG_SET:
+      UsbQueueAck(McuConfig_SetFromWire(payload, payload_length)
+                      ? BRIDGE_CMD_ACK
+                      : BRIDGE_CMD_NACK,
+                  sequence);
+      break;
+
+    case BRIDGE_CMD_MCU_CONFIG_SAVE:
+      UsbQueueAck(McuConfig_Save() ? BRIDGE_CMD_ACK : BRIDGE_CMD_NACK, sequence);
+      break;
+
+    case BRIDGE_CMD_MCU_CONFIG_RESET:
+      McuConfig_ResetDefaults();
+      UsbQueueAck(BRIDGE_CMD_ACK, sequence);
       break;
 
     default:
@@ -517,6 +557,7 @@ void Bridge_Init(void)
   protocol_length = 0U;
   can_streaming = 0U;
   tx_sequence = 0U;
+  McuConfig_Init();
   can_ready = CanInit();
 }
 

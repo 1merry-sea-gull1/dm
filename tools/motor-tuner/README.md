@@ -2,7 +2,7 @@
 
 DM-MC02 六电机调试上位机第一版。
 
-当前阶段是 **PC 端界面 + 协议层 + USB CDC 桥接固件 + 模拟器**。桥接固件已经能通过 `COM` 口转发 CAN，并完成 PING 和 CAN 反馈联调。
+当前阶段是 **PC 端界面 + 协议层 + USB CDC 桥接固件 + MCU 参数持久化 + 编译/烧录工具 + 模拟器**。桥接固件已经能通过 `COM` 口转发 CAN，并完成 PING、CAN 反馈和 MCU 参数读写联调。
 
 ## 启动软件
 
@@ -15,7 +15,7 @@ tools/motor-tuner/run.bat
 首次运行会：
 
 1. 在 `.venv` 创建 Python 虚拟环境。
-2. 安装 `PySide6`。
+2. 安装 `PySide6` 和 `pyocd`。
 3. 启动桌面程序。
 
 也可以手动运行：
@@ -35,8 +35,11 @@ python -m venv .venv
 - MIT、位置速度、速度控制页
 - 使能、失能、设置零点
 - 六路原始 CAN 帧发送
-- MCU 六电机角色、总线、ID、方向、扭矩限幅编辑
+- MCU 六电机角色、启用、总线、ID、方向、扭矩限幅编辑
+- 从 MCU 读取参数、写入 MCU 内存、保存到 MCU 内部 Flash、恢复默认
 - 参数保存到 `config.json`
+- 独立的“编译固件”和“烧录固件”按钮
+- 独立的 `build_bridge.bat` 和 `flash_bridge.bat`
 - 通信日志
 
 模拟器下可以先确认界面和操作流程：
@@ -75,15 +78,64 @@ dm-mc02-master/例程/CtrBoard-H7_USB/MDK-ARM/CtrBoard-H7_USB.uvprojx
 - `PING` / `ACK`
 - `CAN_TX` / `CAN_RX`，CAN1/CAN2 各 1 Mbps
 - CAN 事件流开关 `CAN_STREAM_START` / `CAN_STREAM_STOP`
+- MCU 参数 `GET/SET/SAVE/RESET`
+- MCU 参数保存到内部 Flash 最后一个 128 KB 扇区
 - 已验证通过 `COM7` 收到 4 号电机 `0x14` 的 8 字节反馈
 
 尚未实现：
 
-- 电机寄存器参数页面和 MCU 参数持久化
-- `MOTOR_PARAM_READ/WRITE`、`MCU_CONFIG_GET/SET/SAVE`
-- 与轮腿正式固件的合并
+- 电机寄存器参数页面 `MOTOR_PARAM_READ/WRITE`
+- 正式轮腿固件启动时读取这套参数
+- 参数版本迁移和双备份
 
 桥接固件是独立的调试固件，不会自动使能或转动电机。真实控制仍由上位机发出的 CAN 帧决定。
+
+## MCU 参数
+
+MCU 参数区地址：
+
+```text
+0x080E0000，最后一个 128 KB 扇区
+```
+
+记录包含版本、80 字节参数和 CRC32。每个电机包含：
+
+```text
+总线 | 控制 ID | 反馈 ID | 启用 | 方向 | 扭矩限幅
+```
+
+操作语义：
+
+- “写入 MCU 内存”：只更新 RAM，立即生效，但掉电丢失。
+- “保存到 MCU Flash”：把当前 RAM 参数写入内部 Flash。
+- “恢复默认”：恢复默认参数，仍需点击保存才会掉电保持。
+- 重新编译并烧录桥接固件时，烧录脚本使用扇区擦除，不会主动清除最后一个参数扇区。
+
+注意：当前这 80 字节参数由桥接固件保存和回读，正式轮腿固件还没有在启动时读取它。下一步需要把参数读取接入 `DM-balanceV1`，才能让这些值实际参与轮腿控制。
+
+## 编译与烧录
+
+软件“固件编译/烧录”页提供两个独立按钮：
+
+- `编译固件`：只调用 Keil 编译，不烧录。
+- `烧录固件`：只调用 PyOCD 烧录，不编译。
+
+对应独立脚本：
+
+```text
+tools/motor-tuner/build_bridge.bat
+tools/motor-tuner/flash_bridge.bat
+```
+
+也可以直接双击运行。烧录前会自动擦除固件占用扇区并复位 MCU；软件会先断开自身串口连接。
+
+需要本机安装：
+
+```text
+D:\singlechip\keil5_software\UV4\UV4.exe
+```
+
+如果 Keil 在其他位置，设置环境变量 `KEIL_UV4` 指向 `UV4.exe`。PyOCD 由 `run.bat` 自动安装。
 
 ## 协议
 
@@ -118,6 +170,16 @@ CRC 覆盖 `version`、`command`、`sequence`、`length` 和 `payload`。
 | MCU_CONFIG_SET | 0x31 | 设置 MCU 配置 |
 | MCU_CONFIG_SAVE | 0x32 | 保存到 Flash |
 | MCU_CONFIG_RESET | 0x33 | 恢复默认配置 |
+| MCU_CONFIG_DATA | 0x34 | MCU 返回的参数数据 |
+
+MCU 参数 payload（80 字节）：
+
+```text
+magic u32 (0x4D434647) | version u16 | count u16
+每个电机 12 字节：
+bus u8 | control_id u8 | mst_id u8 | enabled u8
+direction f32 | torque_limit f32
+```
 
 CAN 帧 payload：
 
@@ -127,10 +189,10 @@ bus u8 | can_id u32 | flags u8 | dlc u8 | data[8] | timestamp_ms u32
 
 ## 下一步
 
-1. 用真实串口连接桥接固件，先完成六电机反馈检查。
+1. 用真实串口连接桥接固件，验证六台电机反馈和 MCU 参数掉电保存。
 2. 增加电机寄存器读取/写入页面。
-3. 实现 MCU 参数 GET/SET/SAVE 和内部 Flash 持久化。
-4. 增加通信超时、错误状态和写参数确认。
+3. 将 80 字节参数读取接入正式轮腿固件，让 ID、方向、限幅真正参与控制。
+4. 增加参数双备份和版本迁移，避免烧录或擦除时丢失配置。
 5. 打包 `MotorTuner.exe`。
 6. 将桥接和维护功能合并进正式轮腿固件，或保留为独立调试固件。
 
