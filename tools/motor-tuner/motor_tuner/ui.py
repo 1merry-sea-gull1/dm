@@ -557,12 +557,25 @@ class MainWindow(QMainWindow):
         tab = QWidget()
         layout = QVBoxLayout(tab)
         layout.setContentsMargins(14, 14, 14, 14)
-        note = QLabel("速度模式：发送目标速度，单位 rad/s（当前桥接固件尚未接入）。")
+        note = QLabel(
+            "MIT 速度阻尼：先使能电机，再设置目标速度和 Kd。\n"
+            "发送的是 Kp=0、Kd>0 的 MIT 帧，不需要切换电机内部 CTRL_MODE。"
+        )
         note.setWordWrap(True)
         note.setStyleSheet("color: #8fa8bd;")
         layout.addWidget(note)
         self.speed_velocity = SliderField("目标速度", -30.0, 30.0, 0.0, 2, " rad/s")
+        self.speed_kd = SliderField("速度阻尼 Kd", 0.0, 5.0, 2.0, 2, "")
         layout.addWidget(self.speed_velocity)
+        layout.addWidget(self.speed_kd)
+
+        send_row = QHBoxLayout()
+        self.speed_send_button = QPushButton("立即发送速度")
+        self.speed_send_button.setObjectName("Primary")
+        self.speed_send_button.clicked.connect(self._send_current)
+        send_row.addWidget(self.speed_send_button)
+        send_row.addStretch(1)
+        layout.addLayout(send_row)
         layout.addStretch(1)
         return tab
 
@@ -950,6 +963,8 @@ class MainWindow(QMainWindow):
         self.disable_all_button.setEnabled(connected)
         self.send_now_button.setEnabled(connected)
         self.periodic_check.setEnabled(connected)
+        if hasattr(self, "speed_send_button"):
+            self.speed_send_button.setEnabled(connected)
         self.read_mcu_button.setEnabled(connected)
         self.write_mcu_button.setEnabled(connected)
         self.save_flash_button.setEnabled(connected)
@@ -1071,11 +1086,16 @@ class MainWindow(QMainWindow):
                 )
             )
         elif tab == 2:
+            # Use MIT velocity damping so no internal CTRL_MODE switch is needed.
             self._send_can(
-                dm_motor.speed_frame(
+                dm_motor.mit_frame(
                     int(motor["bus"]),
                     int(motor["control_id"]),
+                    0.0,
                     self.speed_velocity.value() * float(motor["direction"]),
+                    0.0,
+                    self.speed_kd.value(),
+                    0.0,
                 )
             )
 
