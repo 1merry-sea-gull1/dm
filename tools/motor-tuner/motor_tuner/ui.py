@@ -517,7 +517,12 @@ class MainWindow(QMainWindow):
         layout = QVBoxLayout(tab)
         layout.setContentsMargins(14, 14, 14, 14)
 
-        intro = QLabel("MIT 阻抗控制：τ = Kp × 位置误差 + Kd × 速度误差 + 前馈转矩")
+        intro = QLabel(
+            "MIT 阻抗控制：τ = Kp × 位置误差 + Kd × 速度误差 + 前馈转矩\n"
+            "注意：Kd=0 时目标速度不参与计算，只有前馈扭矩生效。"
+            "速度控制请把 Kd 设为 1~3。"
+        )
+        intro.setWordWrap(True)
         intro.setStyleSheet("color: #8fa8bd;")
         layout.addWidget(intro)
 
