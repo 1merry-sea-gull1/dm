@@ -479,8 +479,8 @@ class MainWindow(QMainWindow):
 
         self.tabs = QTabWidget()
         self.tabs.addTab(self._build_mit_tab(), "MIT")
-        self.tabs.addTab(self._build_position_velocity_tab(), "位置速度")
-        self.tabs.addTab(self._build_speed_tab(), "速度")
+        self.tabs.addTab(self._build_position_velocity_tab(), "位置速度(模式2)")
+        self.tabs.addTab(self._build_speed_tab(), "速度(MIT阻尼)")
         self.tabs.addTab(self._build_mcu_tab(), "MCU 参数")
         self.tabs.addTab(self._build_firmware_tab(), "固件编译/烧录")
         self.tabs.addTab(self._build_log_tab(), "通信日志")
@@ -542,7 +542,10 @@ class MainWindow(QMainWindow):
         tab = QWidget()
         layout = QVBoxLayout(tab)
         layout.setContentsMargins(14, 14, 14, 14)
-        note = QLabel("位置速度模式：直接发送目标位置和速度（当前桥接固件尚未接入）。")
+        note = QLabel(
+            "位置速度模式：发送 0x100+ID 帧，电机内部 CTRL_MODE 必须为 2（位置速度）。\n"
+            "当前电机按 MIT 模式使能时，此页发送不会生效；速度控制请使用“速度(MIT阻尼)”页。"
+        )
         note.setWordWrap(True)
         note.setStyleSheet("color: #8fa8bd;")
         layout.addWidget(note)
