@@ -158,6 +158,7 @@ def write_config(data: dict, reset: bool = True) -> dict:
         valid, verified_motors, message = _parse_record(verify_raw)
         if reset:
             target.reset()
+            target.resume()
         else:
             target.resume()
         if not valid:
@@ -185,11 +186,13 @@ def flash_firmware(path: str) -> dict:
         programmer = FileProgrammer(
             session,
             chip_erase="sector",
-            keep_unwritten=True,
+            smart_flash=False,
+            keep_unwritten=False,
             no_reset=True,
         )
         programmer.program(str(image))
         target.reset()
+        target.resume()
         return {"ok": True, "message": f"固件已烧录并复位: {image.name}"}
     finally:
         session.close()
