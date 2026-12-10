@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import sys
 from pathlib import Path
 from typing import Any
 
@@ -51,6 +52,7 @@ BRIDGE_PROJECT = REPO_ROOT / "dm-mc02-master" / "例程" / "CtrBoard-H7_USB" / "
 BRIDGE_HEX = REPO_ROOT / "dm-mc02-master" / "例程" / "CtrBoard-H7_USB" / "MDK-ARM" / "CtrBoard-H7_USB" / "CtrBoard-H7_USB.hex"
 BUILD_BRIDGE_BAT = APP_DIR / "build_bridge.bat"
 FLASH_BRIDGE_BAT = APP_DIR / "flash_bridge.bat"
+SWD_CONFIG_SCRIPT = APP_DIR / "swd_config.py"
 
 MOTOR_DEFAULTS: list[dict[str, Any]] = [
     {"number": 1, "role": "右侧关节 0", "bus": 0, "control_id": 0x01, "mst_id": 0x11, "enabled": 1, "direction": 1.0, "torque_limit": 3.0},
@@ -307,6 +309,8 @@ class MainWindow(QMainWindow):
         self._pending_mcu_sequence: int | None = None
         self._firmware_process: QProcess | None = None
         self._firmware_action = ""
+        self._swd_process: QProcess | None = None
+        self._swd_action = ""
 
         self._build_ui()
         self._refresh_ports()
@@ -607,6 +611,27 @@ class MainWindow(QMainWindow):
         buttons.addWidget(self.reset_mcu_button, 1, 0)
         buttons.addWidget(self.local_save_button, 1, 1, 1, 2)
         layout.addLayout(buttons)
+
+        swd_box = QGroupBox("ST-Link / SWD 参数（无需 MCU USB 串口）")
+        swd_layout = QVBoxLayout(swd_box)
+        swd_note = QLabel(
+            "通过 ST-Link 直接读写 MCU Flash 参数区。读取会短暂暂停内核，"
+            "写入会保存参数并复位 MCU。"
+        )
+        swd_note.setWordWrap(True)
+        swd_note.setStyleSheet("color: #8fa8bd;")
+        swd_layout.addWidget(swd_note)
+        swd_buttons = QHBoxLayout()
+        self.swd_read_button = QPushButton("ST-Link 读取")
+        self.swd_write_button = QPushButton("ST-Link 写入并保存")
+        self.swd_read_button.clicked.connect(self._read_swd_config)
+        self.swd_write_button.clicked.connect(self._write_swd_config)
+        swd_buttons.addWidget(self.swd_read_button)
+        swd_buttons.addWidget(self.swd_write_button)
+        swd_buttons.addStretch(1)
+        swd_layout.addLayout(swd_buttons)
+        layout.addWidget(swd_box)
+
         self._populate_config_table()
         return tab
 
@@ -1248,6 +1273,140 @@ class MainWindow(QMainWindow):
         self.append_log("已从 MCU 读取六电机参数")
         return True
 
+    # -------------------------------------------------------- ST-Link / SWD
+    def _read_swd_config(self) -> None:
+        self._start_swd_process("read")
+
+    def _write_swd_config(self) -> None:
+        answer = QMessageBox.question(
+            self,
+            "ST-Link 写入参数",
+            "ST-Link 会暂停内核、擦除 MCU 参数扇区并复位 MCU。\n"
+            "确认当前电机和机械结构处于安全状态吗？",
+        )
+        if answer != QMessageBox.StandardButton.Yes:
+            return
+        if self.transport is not None:
+            self._disconnect()
+        payload = json.dumps(
+            {
+                "motors": [
+                    {
+                        "bus": int(motor["bus"]),
+                        "control_id": int(motor["control_id"]),
+                        "mst_id": int(motor["mst_id"]),
+                        "enabled": int(motor.get("enabled", 1)),
+                        "direction": float(motor["direction"]),
+                        "torque_limit": float(motor["torque_limit"]),
+                    }
+                    for motor in self.motors
+                ]
+            },
+            ensure_ascii=False,
+        ).encode("utf-8")
+        self._start_swd_process("write", payload)
+
+    def _start_swd_process(self, action: str, payload: bytes | None = None) -> None:
+        if (self._swd_process is not None) or (self._firmware_process is not None):
+            QMessageBox.information(self, "工具忙", "另一个 ST-Link 操作正在进行")
+            return
+        if not SWD_CONFIG_SCRIPT.exists():
+            QMessageBox.warning(self, "工具不存在", f"找不到：\n{SWD_CONFIG_SCRIPT}")
+            return
+        if self._swd_process is not None:
+            return
+
+        process = QProcess(self)
+        process.setProcessChannelMode(QProcess.ProcessChannelMode.MergedChannels)
+        process.setWorkingDirectory(str(APP_DIR))
+        process.finished.connect(self._on_swd_finished)
+        process.errorOccurred.connect(self._on_swd_error)
+        self._swd_process = process
+        self._swd_action = action
+        self._set_swd_running(True)
+        self.config_status.setText(
+            "正在通过 ST-Link 读取参数..." if action == "read" else "正在通过 ST-Link 写入 Flash..."
+        )
+        process.start(sys.executable, [str(SWD_CONFIG_SCRIPT), action])
+        if payload is not None:
+            if not process.waitForStarted(2000):
+                return
+            process.write(payload)
+            process.closeWriteChannel()
+
+    def _on_swd_finished(self, exit_code: int, exit_status: QProcess.ExitStatus) -> None:
+        process = self._swd_process
+        if process is None:
+            return
+        raw = bytes(process.readAllStandardOutput())
+        process.deleteLater()
+        self._swd_process = None
+        self._set_swd_running(False)
+
+        try:
+            text = raw.decode("utf-8", errors="replace")
+        except Exception:
+            text = ""
+        result = self._parse_swd_json(text)
+        if result is None:
+            self.config_status.setText("ST-Link 参数工具输出无法解析")
+            self.append_log(f"ST-Link 参数工具输出: {text[-300:]}")
+            return
+        if not result.get("ok"):
+            self.config_status.setText(f"ST-Link 操作失败: {result.get('error', '未知错误')}")
+            self.append_log(f"ST-Link 参数操作失败: {result.get('error', '未知错误')}")
+            return
+
+        motors = result.get("motors")
+        if isinstance(motors, list):
+            self._apply_swd_motors(motors)
+        if self._swd_action == "read":
+            if result.get("valid"):
+                self.config_status.setText("已通过 ST-Link 读取参数")
+            else:
+                self.config_status.setText("Flash 中没有有效参数，当前显示默认值")
+            self.append_log("ST-Link 参数读取完成")
+        else:
+            self.config_status.setText("已通过 ST-Link 写入并保存，MCU 已复位")
+            self.append_log("ST-Link 参数写入并复位完成")
+
+    def _on_swd_error(self, error: QProcess.ProcessError) -> None:
+        self.append_log(f"ST-Link 参数工具启动失败: {error}")
+        self.config_status.setText("ST-Link 参数工具启动失败")
+        if self._swd_process is not None:
+            self._swd_process.deleteLater()
+            self._swd_process = None
+        self._set_swd_running(False)
+
+    def _set_swd_running(self, running: bool) -> None:
+        self.swd_read_button.setEnabled(not running)
+        self.swd_write_button.setEnabled(not running)
+
+    @staticmethod
+    def _parse_swd_json(text: str) -> dict[str, Any] | None:
+        for line in reversed(text.splitlines()):
+            line = line.strip()
+            if line.startswith("{") and line.endswith("}"):
+                try:
+                    value = json.loads(line)
+                except json.JSONDecodeError:
+                    continue
+                if isinstance(value, dict):
+                    return value
+        return None
+
+    def _apply_swd_motors(self, motors: list[dict[str, Any]]) -> None:
+        for index, item in enumerate(motors[:6]):
+            motor = self.motors[index]
+            motor["bus"] = int(item["bus"])
+            motor["control_id"] = int(item["control_id"])
+            motor["mst_id"] = int(item["mst_id"])
+            motor["enabled"] = int(item.get("enabled", 1))
+            motor["direction"] = float(item["direction"])
+            motor["torque_limit"] = float(item["torque_limit"])
+        self._populate_config_table()
+        self._save_config(notify=False)
+
     # -------------------------------------------------------------- firmware
     def _compile_firmware(self) -> None:
         if not BRIDGE_PROJECT.exists():
@@ -1282,6 +1441,9 @@ class MainWindow(QMainWindow):
 
     def _start_firmware_command(self, action: str, batch_path: str) -> None:
         if self._firmware_process is not None:
+            return
+        if self._swd_process is not None:
+            QMessageBox.information(self, "工具忙", "ST-Link 参数操作正在进行，请稍等")
             return
 
         process = QProcess(self)
@@ -1347,6 +1509,9 @@ class MainWindow(QMainWindow):
         if self._firmware_process is not None:
             self._firmware_process.kill()
             self._firmware_process.waitForFinished(1000)
+        if self._swd_process is not None:
+            self._swd_process.kill()
+            self._swd_process.waitForFinished(1000)
         if self.transport is not None:
             self.transport.close()
         super().closeEvent(event)
