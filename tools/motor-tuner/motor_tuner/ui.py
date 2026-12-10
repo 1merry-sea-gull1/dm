@@ -33,7 +33,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from . import dm_motor, mcu_config
+from . import __version__, dm_motor, mcu_config
 from .protocol import (
     CanFrame,
     Command,
@@ -292,7 +292,7 @@ class SliderField(QWidget):
 class MainWindow(QMainWindow):
     def __init__(self) -> None:
         super().__init__()
-        self.setWindowTitle("DM Motor Tuner - DM-MC02 Bridge")
+        self.setWindowTitle(f"DM Motor Tuner {__version__} - DM-MC02 Bridge")
         self.resize(1440, 900)
         self.setMinimumSize(1180, 760)
         self.setStyleSheet(STYLESHEET)
@@ -331,7 +331,7 @@ class MainWindow(QMainWindow):
         title_box = QVBoxLayout()
         title = QLabel("DM MOTOR TUNER")
         title.setObjectName("Title")
-        subtitle = QLabel("DM-MC02 bridge · six-motor configuration · live telemetry")
+        subtitle = QLabel(f"v{__version__} · DM-MC02 bridge · six-motor configuration · live telemetry")
         subtitle.setObjectName("Subtitle")
         title_box.addWidget(title)
         title_box.addWidget(subtitle)
