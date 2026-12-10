@@ -4,9 +4,9 @@ chcp 65001 >nul
 cd /d "%~dp0"
 
 for %%I in ("%~dp0..\..") do set "REPO=%%~fI"
-set "PYOCD=%~dp0.venv\Scripts\pyocd.exe"
-if not exist "%PYOCD%" (
-    echo [ERROR] pyocd not found in .venv. Run run.bat first.
+set "PYTHON=%~dp0.venv\Scripts\python.exe"
+if not exist "%PYTHON%" (
+    echo [ERROR] Python not found in .venv. Run run.bat first.
     exit /b 1
 )
 
@@ -22,8 +22,5 @@ if not defined BRIDGE_ROOT (
 
 set "HEX=%BRIDGE_ROOT%\MDK-ARM\CtrBoard-H7_USB\CtrBoard-H7_USB.hex"
 echo [FLASH] %HEX%
-"%PYOCD%" flash -W -t stm32h723xx --erase sector "%HEX%"
-if errorlevel 1 exit /b 1
-
-"%PYOCD%" reset -W -t stm32h723xx
+"%PYTHON%" "%~dp0swd_config.py" flash "%HEX%"
 exit /b %ERRORLEVEL%

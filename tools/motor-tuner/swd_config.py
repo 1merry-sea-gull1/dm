@@ -1,8 +1,9 @@
-"""Read/write the MCU parameter record over ST-Link/SWD.
+"""Read/write MCU parameters and flash firmware over ST-Link/SWD.
 
 Usage:
     python swd_config.py read
     python swd_config.py write < config.json
+    python swd_config.py flash <firmware.hex>
 
 The JSON format for write is:
     {"motors": [{"bus": 0, "control_id": 1, "mst_id": 17,
@@ -20,6 +21,11 @@ import logging
 import struct
 import sys
 import zlib
+from pathlib import Path
+
+from usb_fallback import install_descriptor_fallback
+
+install_descriptor_fallback()
 
 from pyocd.core.helpers import ConnectHelper
 from pyocd.flash.file_programmer import FileProgrammer
@@ -119,7 +125,7 @@ def read_config() -> dict:
         session.close()
 
 
-def write_config(data: dict) -> dict:
+def write_config(data: dict, reset: bool = True) -> dict:
     source_motors = data.get("motors")
     if not isinstance(source_motors, list) or len(source_motors) != MOTOR_COUNT:
         raise ValueError(f"必须提供 {MOTOR_COUNT} 个电机参数")
@@ -150,7 +156,10 @@ def write_config(data: dict) -> dict:
 
         verify_raw = bytes(target.read_memory_block8(PARAM_ADDRESS, RECORD_SIZE))
         valid, verified_motors, message = _parse_record(verify_raw)
-        target.reset()
+        if reset:
+            target.reset()
+        else:
+            target.resume()
         if not valid:
             raise RuntimeError(f"写入后校验失败: {message}")
 
@@ -158,22 +167,49 @@ def write_config(data: dict) -> dict:
             "ok": True,
             "valid": True,
             "motors": _motor_dicts(verified_motors),
-            "message": "参数已写入 MCU Flash 并复位",
+            "message": "参数已写入 MCU Flash 并复位" if reset else "参数已写入 MCU Flash，未复位",
         }
     finally:
         session.close()
 
 
+def flash_firmware(path: str) -> dict:
+    image = Path(path)
+    if not image.exists():
+        raise FileNotFoundError(str(image))
+
+    session = _open_session()
+    try:
+        target = session.target
+        target.halt()
+        programmer = FileProgrammer(
+            session,
+            chip_erase="sector",
+            keep_unwritten=True,
+            no_reset=True,
+        )
+        programmer.program(str(image))
+        target.reset()
+        return {"ok": True, "message": f"固件已烧录并复位: {image.name}"}
+    finally:
+        session.close()
+
+
 def main() -> int:
-    if len(sys.argv) < 2 or sys.argv[1] not in ("read", "write"):
-        print(json.dumps({"ok": False, "error": "用法: swd_config.py read|write"}, ensure_ascii=True))
+    if len(sys.argv) < 2 or sys.argv[1] not in ("read", "write", "flash"):
+        print(json.dumps({"ok": False, "error": "用法: swd_config.py read|write|flash"}, ensure_ascii=True))
         return 2
 
     try:
-        if sys.argv[1] == "read":
+        command = sys.argv[1]
+        if command == "read":
             result = read_config()
+        elif command == "write":
+            result = write_config(json.load(sys.stdin), reset=("--no-reset" not in sys.argv))
         else:
-            result = write_config(json.load(sys.stdin))
+            if len(sys.argv) < 3:
+                raise ValueError("缺少固件路径")
+            result = flash_firmware(sys.argv[2])
         print(json.dumps(result, ensure_ascii=True))
         return 0
     except Exception as exc:  # noqa: BLE001 - GUI needs the complete error message
