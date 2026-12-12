@@ -130,7 +130,7 @@ ST-Link 写入并保存
 - 同一时间不能和“烧录固件”同时执行。
 - 部分 ST-Link 克隆无法读取 USB 字符串序列号，工具会自动使用兼容回退，不需要安装额外驱动。
 
-固件烧录也走同一个 ST-Link 通道：`flash_bridge.bat` 调用 `swd_config.py flash`，使用 PyOCD 的 Flash 算法烧录 `.hex` 并复位。
+固件烧录也走同一个 ST-Link 通道：`flash_bridge.bat` 调用 `swd_config.py flash`，使用 PyOCD 的 Flash 算法烧录 `.hex` 并复位。若首次擦除超时，批处理会启动新的 Python 进程自动重试一次。
 
 注意：当前这 80 字节参数由桥接固件保存和回读，正式轮腿固件还没有在启动时读取它。下一步需要把参数读取接入 `DM-balanceV1`，才能让这些值实际参与轮腿控制。
 

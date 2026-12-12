@@ -23,4 +23,8 @@ if not defined BRIDGE_ROOT (
 set "HEX=%BRIDGE_ROOT%\MDK-ARM\CtrBoard-H7_USB\CtrBoard-H7_USB.hex"
 echo [FLASH] %HEX%
 "%PYTHON%" "%~dp0swd_config.py" flash "%HEX%"
+if not errorlevel 1 exit /b 0
+
+echo [FLASH] First attempt failed; retrying in a fresh process...
+"%PYTHON%" "%~dp0swd_config.py" flash "%HEX%"
 exit /b %ERRORLEVEL%
